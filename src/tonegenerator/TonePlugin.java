@@ -749,12 +749,52 @@ public final class TonePlugin implements KioskPlugin {
         if (w != null) w.interrupt();
     }
 
+    /**
+     * Idempotent end-of-audible-content teardown for one run: publish
+     * Idle, flip the pattern's switch off, restore the alarm volume.
+     * Fired by the drain the moment the playback head passes the real
+     * samples (see RunDrain), so the padded silent tail never holds
+     * the status, the switch or the volume override; runPlayback's
+     * own end paths call it again as a backstop and it runs once.
+     */
+    private final class AudibleEnd implements Runnable {
+        private final AudioManager am;
+        private final Integer savedAlarm;
+        private final PatternDef switchDef;
+        private boolean fired;
+
+        AudibleEnd(AudioManager am, Integer savedAlarm, PatternDef switchDef) {
+            this.am = am;
+            this.savedAlarm = savedAlarm;
+            this.switchDef = switchDef;
+        }
+
+        @Override
+        public synchronized void run() {
+            if (fired) return;
+            fired = true;
+            publishStatus("Idle");
+            if (switchDef != null) publishSwitchState(switchDef, false);
+            if (volumeTouched && am != null && savedAlarm != null) {
+                try {
+                    am.setStreamVolume(AudioManager.STREAM_ALARM, savedAlarm, 0);
+                    int readBack = am.getStreamVolume(AudioManager.STREAM_ALARM);
+                    log("alarm volume restored to " + readBack + " (saved " + savedAlarm + ")");
+                } catch (Throwable t) {
+                    log("alarm volume restore failed: " + t);
+                }
+            }
+        }
+    }
+
     private void runPlayback(List<Segment> segments, int patternVolume, boolean loop,
             String switchKey, long startAt) {
         long receivedAt = now();
         AudioManager am = audioManager();
         Integer savedAlarm = null;
         PatternDef switchDef = null;
+        AudibleEnd audibleEnd = null;
+        boolean failed = false;
         synchronized (this) {
             if (switchKey != null) switchDef = publishedPatterns.get(switchKey);
         }
@@ -802,40 +842,52 @@ public final class TonePlugin implements KioskPlugin {
                     ? "Playing \"" + playingName + "\""
                     : "Playing \"ks_tone_pattern\"");
             if (switchDef != null) publishSwitchState(switchDef, true);
+            audibleEnd = new AudibleEnd(am, savedAlarm, switchDef);
 
             do {
-                playToneRun(am, segments, patternVolume);
+                playToneRun(am, segments, patternVolume, loop ? null : audibleEnd);
             } while (loop && !stopRequested);
             log("pattern ended at " + now() + " stopped=" + stopRequested);
-            publishStatus("Idle");
+            audibleEnd.run();
         } catch (Throwable t) {
+            failed = true;
             log("pattern failed: " + t);
             publishStatus("Error");
         } finally {
             currentTrack = null;
-            if (switchDef != null) publishSwitchState(switchDef, false);
             if (switchKey != null && switchKey.equals(runningKey)) runningKey = null;
-            if (volumeTouched && am != null && savedAlarm != null) {
-                try {
-                    am.setStreamVolume(AudioManager.STREAM_ALARM, savedAlarm, 0);
-                    int readBack = am.getStreamVolume(AudioManager.STREAM_ALARM);
-                    log("alarm volume restored to " + readBack + " (saved " + savedAlarm + ")");
-                } catch (Throwable t) {
-                    log("alarm volume restore failed: " + t);
-                }
-            }
+            // Backstop: if the audible end never fired (abort before
+            // start, error before the run), tear down here — except
+            // after a failure, where the Error status must stand.
+            if (!failed && audibleEnd != null) audibleEnd.run();
         }
     }
 
-    /** All segments of a pattern on one continuous AudioTrack stream. */
-    private void playToneRun(AudioManager am, List<Segment> run, int patternVolume) {
+    /**
+     * All segments of a pattern on one continuous AudioTrack stream.
+     * For a finite run ({@code audibleEnd} non-null) the run is padded
+     * to the RunPadding minimum and {@code audibleEnd} fires the moment
+     * the playback head passes the real samples; the padded tail then
+     * drains without holding the status, switch or volume override.
+     * Looping runs pass null: no padding, no split, teardown stays
+     * with the caller at loop end.
+     */
+    private void playToneRun(AudioManager am, List<Segment> run, int patternVolume,
+                             AudibleEnd audibleEnd) {
         long runStart = now();
         log("tone run start " + runStart + " segments=" + run.size());
         AudioTrack track = null;
         try {
             int minBuffer = AudioTrack.getMinBufferSize(SAMPLE_RATE,
                     AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
-            int bufferBytes = Math.max(minBuffer, CHUNK * 2 * 4);
+            // The buffer must hold a whole minimum-length run: with a
+            // smaller buffer the padding write blocks on realtime
+            // consumption, and the drain cannot observe the playback
+            // head passing the real samples until the write finishes,
+            // which would stretch the Playing status to the padded
+            // length it is supposed to hide.
+            int minRunBytes = (int) (SAMPLE_RATE * RunPadding.MIN_RUN_MS / 1000L) * 2;
+            int bufferBytes = Math.max(minBuffer, Math.max(CHUNK * 2 * 4, minRunBytes));
             track = new AudioTrack.Builder()
                     .setAudioAttributes(new AudioAttributes.Builder()
                             .setUsage(AudioAttributes.USAGE_ALARM)
@@ -863,11 +915,42 @@ public final class TonePlugin implements KioskPlugin {
                     totalSamples += writeToneSegment(track, seg, i == run.size() - 1);
                 }
             }
-            // Drain: wait until the playback head has consumed what we wrote.
-            long deadline = System.currentTimeMillis() + totalSamples * 1000L / SAMPLE_RATE + 3000L;
+            // Pad a short finite run with trailing silence up to the
+            // minimum total (see RunPadding): some devices never start
+            // consuming a very short stream, and the drain below would
+            // time out and discard the pattern unheard. The padding is
+            // silence after the final sample, so nothing audible
+            // changes; a stop during the tail still cuts at once
+            // because both the write and the drain honor stopRequested.
+            long realSamples = totalSamples;
+            long pad = RunPadding.padSamples(realSamples, SAMPLE_RATE,
+                    audibleEnd != null && !stopRequested);
+            if (pad > 0) {
+                long padded = writeSilence(track, pad);
+                totalSamples += padded;
+                log("tone run padded " + padded + " samples of silence (total "
+                        + totalSamples + ")");
+            }
+            // Drain in two watermarks (see RunDrain): the audible end
+            // fires when the head passes the real samples; the track
+            // is released only once everything written, padding
+            // included, is consumed (or the deadline hits).
+            RunDrain drain = new RunDrain(realSamples, totalSamples - realSamples);
+            long deadline = System.currentTimeMillis()
+                    + drain.totalSamples() * 1000L / SAMPLE_RATE + 3000L;
             while (!stopRequested && System.currentTimeMillis() < deadline) {
-                if (track.getPlaybackHeadPosition() >= totalSamples) break;
+                long head = track.getPlaybackHeadPosition();
+                if (audibleEnd != null && drain.onHead(head)) {
+                    log("audible end at " + now() + " (head passed "
+                            + realSamples + " real samples)");
+                    audibleEnd.run();
+                }
+                if (drain.drained(head)) break;
                 try { Thread.sleep(10L); } catch (InterruptedException e) { break; }
+            }
+            if (audibleEnd != null && drain.finish()) {
+                log("audible end at run end (head never passed the real samples)");
+                audibleEnd.run();
             }
         } catch (Throwable t) {
             log("tone run failed: " + t);
@@ -958,6 +1041,19 @@ public final class TonePlugin implements KioskPlugin {
             if (written < 0) return; // stopped / released
             offset += written;
         }
+    }
+
+    /** Writes {@code count} samples of silence; returns samples written. */
+    private long writeSilence(AudioTrack track, long count) {
+        short[] zeros = new short[CHUNK];
+        long writtenTotal = 0;
+        while (writtenTotal < count && !stopRequested) {
+            int n = (int) Math.min((long) CHUNK, count - writtenTotal);
+            int written = track.write(zeros, 0, n);
+            if (written < 0) break; // stopped / released
+            writtenTotal += written;
+        }
+        return writtenTotal;
     }
 
     /** A sine burst with 5 ms raised-cosine fades at both ends (no clicks). */
