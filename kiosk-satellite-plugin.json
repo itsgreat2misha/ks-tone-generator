@@ -1,0 +1,124 @@
+{
+  "apiVersion": 1,
+  "author": "itsgreat2misha",
+  "buttons": [
+    {
+      "description": "Plays the pattern picked above on this kiosk.",
+      "group": "Playback",
+      "id": "playSelected",
+      "label": "Play",
+      "title": "Play pattern"
+    },
+    {
+      "description": "Stops the pattern currently playing on this kiosk.",
+      "group": "Playback",
+      "id": "stopPattern",
+      "label": "Stop",
+      "title": "Stop pattern"
+    }
+  ],
+  "capabilities": [
+    "entities",
+    "ha",
+    "host.read"
+  ],
+  "commands": [
+    {
+      "id": "playSelected",
+      "title": "Play selected pattern"
+    },
+    {
+      "id": "stopTone",
+      "title": "Stop the current tone pattern"
+    }
+  ],
+  "description": "Generates and plays tone patterns on the kiosk. Saved patterns appear in Home Assistant as switches that start and stop them; ad-hoc patterns can also be fired as Home Assistant events \"ks_tone_pattern\" / \"ks_tone_stop\". For the full pattern syntax, see the README or the help text on the Pattern field when adding a saved tone.",
+  "entryClass": "tonegenerator.TonePlugin",
+  "headless": true,
+  "icon": "icon.png",
+  "id": "ks-tone-generator",
+  "license": "Apache-2.0",
+  "minAndroidSdk": 24,
+  "minAppVersion": "2026.12.45",
+  "name": "Tone Generator",
+  "schemaVersion": 1,
+  "settings": [
+    {
+      "addTitle": "Add pattern",
+      "default": [],
+      "fields": [
+        {
+          "description": "The name shown in Home Assistant. Renaming a pattern changes its display name there but keeps the same entity ID.",
+          "key": "name",
+          "required": true,
+          "title": "Name",
+          "type": "string"
+        },
+        {
+          "default": true,
+          "key": "enabled",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        {
+          "default": "",
+          "key": "id",
+          "title": "ID",
+          "type": "string",
+          "visibleWhen": {
+            "key": "enabled",
+            "notEquals": [
+              true,
+              false
+            ]
+          }
+        },
+        {
+          "description": "Phases joined by ';'. Tone phase (all required): freqHz:beepMs:pauseMs:repeats. Sweep phase (all required): sweep:lowHz:highHz:cycleMs:cycles; cycles 0 = until stopped. A phase is a tone or a sweep, never both. Example: 1046:200:3800:5;1568:200:800:10",
+          "key": "pattern",
+          "required": true,
+          "title": "Pattern",
+          "type": "string"
+        },
+        {
+          "default": 0,
+          "description": "A number, 0-100. 0 (the default) means no override: the pattern plays at the kiosk's current alarm stream volume. 1-100 sets the alarm stream to the given volume instead during playback, and the previous level is restored afterwards.",
+          "input": "field",
+          "key": "volume",
+          "max": 100,
+          "min": 0,
+          "step": 1,
+          "title": "Volume override %",
+          "type": "number",
+          "unit": "%"
+        },
+        {
+          "default": false,
+          "key": "loop",
+          "title": "Loop until stopped",
+          "type": "boolean"
+        }
+      ],
+      "group": "Patterns",
+      "key": "patterns",
+      "maxItems": 30,
+      "row": {
+        "subtitle": "pattern",
+        "title": "name"
+      },
+      "title": "Tone patterns",
+      "type": "list"
+    },
+    {
+      "choices": "plugin",
+      "default": "",
+      "description": "Pick a saved pattern, then press Play below to hear it on this kiosk.",
+      "emptyText": "No patterns yet. Add one under Patterns, then refresh.",
+      "group": "Playback",
+      "key": "playPattern",
+      "title": "Pattern to play",
+      "type": "string"
+    }
+  ],
+  "version": "1.0.0"
+}
