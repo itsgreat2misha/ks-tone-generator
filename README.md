@@ -104,8 +104,8 @@ siren.
 
 The plugin also subscribes to two Home Assistant events through
 Kiosk Satellite's Home Assistant connection. Fire them from an
-automation or script with the `event` action (Developer Tools >
-Events works too). Saved-pattern switches are the better path for
+automation or script with the **Fire manual event** step
+(Developer Tools > Events works too). Saved-pattern switches are the better path for
 anything recurring: an event takes a few seconds (about 3 in
 practice) to reach the device through the subscription, while a
 switch command rides the direct device connection.
@@ -141,14 +141,12 @@ Example, showing every field (an alarm entry delay: five slow
 beeps, then ten faster, higher ones):
 
 ```yaml
-action: event.fire
-data:
-  event_type: ks_tone_pattern
-  event_data:
-    pattern: "1046:200:3800:5;1568:200:800:10"
-    volume_pct: 30
-    start_at: 1798761600000
-    target: "Living Room"
+event: ks_tone_pattern
+event_data:
+  pattern: "1046:200:3800:5;1568:200:800:10"
+  volume_pct: 30
+  start_at: 1798761600000
+  target: "Living Room"
 ```
 
 ### `ks_tone_stop`
@@ -157,11 +155,9 @@ Stops any running pattern immediately and restores the alarm
 stream volume. Its only data field is the optional `target`.
 
 ```yaml
-action: event.fire
-data:
-  event_type: ks_tone_stop
-  event_data:
-    target: "Living Room"
+event: ks_tone_stop
+event_data:
+  target: "Living Room"
 ```
 
 ## Volume
